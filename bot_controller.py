@@ -1,3 +1,4 @@
+import html
 import os
 import threading
 import time
@@ -80,6 +81,71 @@ def trigger_github_scan(source: str = "AUTO") -> tuple[bool, str]:
     except Exception as e:
         print(f"[GH] Exception: {e}")
         return False, str(e)
+
+
+def fetch_pending_slips() -> tuple[list | None, str]:
+    """Reads docs/dashboard_data.json from GitHub API (or GitHub Pages fallback)."""
+    api_url = f"https://api.github.com/repos/{GH_OWNER}/{GH_REPO}/contents/docs/dashboard_data.json?ref={GH_BRANCH}"
+    headers = {
+        "Authorization": f"Bearer {GH_PAT}",
+        "Accept": "application/vnd.github.raw+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    try:
+        r = requests.get(api_url, headers=headers, timeout=15)
+        if r.status_code == 200:
+            data = r.json()
+            return data.get("pending") or [], str(data.get("updated_at") or "")
+    except Exception:
+        pass
+
+    # Fallback: GitHub Pages (if enabled on /docs)
+    try:
+        r2 = requests.get(f"https://{GH_OWNER}.github.io/{GH_REPO}/dashboard_data.json", timeout=15)
+        if r2.status_code == 200:
+            data = r2.json()
+            return data.get("pending") or [], str(data.get("updated_at") or "")
+    except Exception:
+        pass
+
+    return None, "Could not read docs/dashboard_data.json (add 'Contents: Read-only' to your GitHub PAT)."
+
+
+def format_pending_tg(pending: list, updated_at: str) -> str:
+    if not pending:
+        return (
+            f"📋 <b>PENDING BETS (0)</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"No pending matches right now.\n"
+            f"<i>Updated: {html.escape(updated_at)}</i>"
+        )
+
+    total_locked = sum(float(s.get("stake") or 0.0) for s in pending)
+    lines = [
+        f"📋 <b>PENDING BETS ({len(pending)})</b>  •  Locked: <b>₹{total_locked:,.0f}</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+    ]
+    for sl in pending:
+        sid = sl.get("id", "?")
+        stake = float(sl.get("stake") or 0.0)
+        odds = float(sl.get("combined_odds") or 0.0)
+        est_ret = round(stake * odds, 0)
+        legs = sl.get("legs") or [{}]
+        lg = legs[0]
+        match_name = html.escape(str(lg.get("Match") or sl.get("slip_title") or "Unknown"))
+        outcome = html.escape(str(lg.get("Outcome") or "-"))
+        ist_time = html.escape(str(lg.get("IST Time") or ""))
+        league = html.escape(str(lg.get("League") or ""))
+
+        lines.append(
+            f"🔹 <b>#{sid}</b>  •  🏓 <b>{match_name}</b>\n"
+            f"   🎯 <b>{outcome}</b> @ <code>{odds}x</code>\n"
+            f"   💵 Bet: <b>₹{stake:,.0f}</b> <i>(Return: ₹{est_ret:,.0f})</i>  •  ⏰ {ist_time}\n"
+            f"   🏆 <i>{league}</i>"
+        )
+    if updated_at:
+        lines.append(f"\n<i>Last sync: {html.escape(updated_at)}</i>")
+    return "\n".join(lines)
 
 
 def scheduler_loop():
@@ -172,6 +238,13 @@ def telegram_poll_loop():
                     else:
                         send_tg(f"⚠️ <b>Manual Scan Failed:</b>\n<code>{err}</code>")
 
+                elif text == "/pending":
+                    pend, upd_at = fetch_pending_slips()
+                    if pend is None:
+                        send_tg(f"⚠️ <b>Pending Fetch Failed</b>\n<code>{html.escape(upd_at)}</code>")
+                    else:
+                        send_tg(format_pending_tg(pend, upd_at))
+
                 elif text in ("/status", "/start", "/help"):
                     with state_lock:
                         st_lbl = "🟢 ON (Every 30 mins)" if is_running else "🔴 OFF (Paused)"
@@ -186,6 +259,7 @@ def telegram_poll_loop():
                         f"/start_scan — Run now + every 30m\n"
                         f"/stop_scan — Pause auto-scan\n"
                         f"/scan_now — 1-time manual scan\n"
+                        f"/pending — View pending slips\n"
                         f"/status — Check status"
                     )
         except Exception as e:
