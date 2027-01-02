@@ -19,7 +19,7 @@ GH_WORKFLOW = os.getenv("GH_WORKFLOW", "tt_6model_sniper.yml").strip()
 GH_BRANCH = os.getenv("GH_BRANCH", "main").strip()
 START_BANKROLL = os.getenv("START_BANKROLL", "5800").strip()
 
-INTERVAL_SEC = 1800  # Exact 30 minutes
+INTERVAL_SEC = 900  # Exact 15 minutes (guarantees zero missed matches in 5-35m window)
 IST = timezone(timedelta(hours=5, minutes=30))
 
 app = Flask(__name__)
@@ -67,6 +67,7 @@ def trigger_github_scan(source: str = "AUTO") -> tuple[bool, str]:
         "inputs": {
             "mode": "scan_and_grade",
             "start_bankroll": START_BANKROLL,
+            "lead_mins": "5",
         },
     }
     try:
@@ -155,14 +156,14 @@ def scheduler_loop():
         with state_lock:
             if is_running and next_run_ts is not None and time.time() >= next_run_ts:
                 should_fire = True
-                # Drift-free exact 30-min step
+                # Drift-free exact 15-min step
                 next_run_ts += INTERVAL_SEC
                 if next_run_ts <= time.time():
                     next_run_ts = time.time() + INTERVAL_SEC
                 nxt_str = now_ist_str(next_run_ts)
 
         if should_fire:
-            ok, err = trigger_github_scan("30m AUTO")
+            ok, err = trigger_github_scan("15m AUTO")
             if not ok:
                 send_tg(f"⚠️ <b>Auto-Scan Trigger Failed</b>\n<code>{err}</code>\nNext try: {nxt_str}")
 
@@ -214,7 +215,7 @@ def telegram_poll_loop():
                             f"🟢 <b>AUTO-SCAN STARTED</b>\n"
                             f"━━━━━━━━━━━━━━━━━━━━\n"
                             f"🚀 Triggered scan <b>NOW</b> ({now_ist_str()})\n"
-                            f"⏰ Next scan: <b>{nxt_str}</b> <i>(every 30 mins)</i>\n"
+                            f"⏰ Next scan: <b>{nxt_str}</b> <i>(every 15 mins)</i>\n"
                             f"🛑 Send /stop_scan anytime to pause."
                         )
                     else:
@@ -247,7 +248,7 @@ def telegram_poll_loop():
 
                 elif text in ("/status", "/start", "/help"):
                     with state_lock:
-                        st_lbl = "🟢 ON (Every 30 mins)" if is_running else "🔴 OFF (Paused)"
+                        st_lbl = "🟢 ON (Every 15 mins)" if is_running else "🔴 OFF (Paused)"
                         nxt_lbl = now_ist_str(next_run_ts) if (is_running and next_run_ts) else "—"
                     send_tg(
                         f"🤖 <b>TT Sniper Controller</b>\n"
@@ -256,7 +257,7 @@ def telegram_poll_loop():
                         f"• <b>Last Trigger:</b> {last_run_str}\n"
                         f"• <b>Next Trigger:</b> {nxt_lbl}\n\n"
                         f"<b>Commands:</b>\n"
-                        f"/start_scan — Run now + every 30m\n"
+                        f"/start_scan — Run now + every 15m\n"
                         f"/stop_scan — Pause auto-scan\n"
                         f"/scan_now — 1-time manual scan\n"
                         f"/pending — View pending slips\n"
